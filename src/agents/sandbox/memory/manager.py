@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 _ROLLOUT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _UNSAFE_ROLLOUT_ID_CHARS_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_MAPPED_ROLLOUT_ID_RE = re.compile(r"(?:^|-)[0-9a-f]{16}$")
+"""Matches every ID `memory_rollout_id_for_grouping_id` maps: a hash, alone or after a prefix."""
 _STOP = object()
 _MemoryLayoutKey = tuple[str, str]
 _MEMORY_GENERATION_MANAGERS: weakref.WeakKeyDictionary[
@@ -330,15 +332,17 @@ def _validate_rollout_id(rollout_id: str) -> str:
 def memory_rollout_id_for_grouping_id(grouping_id: str) -> str:
     """Return a file-safe memory rollout ID for a conversation, session, or group ID.
 
-    File-safe IDs are used unchanged. Other IDs, such as ``user:42`` or ``alice@example.com``,
-    keep a readable prefix and get a hash suffix so distinct IDs map to distinct rollout files.
+    File-safe IDs are used unchanged, unless they end in a ``-`` and 16 lowercase hex digits
+    (or are 16 lowercase hex digits), the form of a mapped ID. Every other ID, such as
+    ``user:42`` or ``alice@example.com``, keeps a readable prefix and gets a suffix hashed
+    from the whole ID. An unchanged ID therefore never equals a mapped one, and two distinct
+    IDs share a rollout file only if their 64-bit hashes collide.
     """
 
-    normalized_grouping_id = grouping_id.strip()
-    if _ROLLOUT_ID_RE.fullmatch(normalized_grouping_id):
-        return normalized_grouping_id
-    digest = hashlib.sha256(normalized_grouping_id.encode("utf-8")).hexdigest()[:16]
-    prefix = _UNSAFE_ROLLOUT_ID_CHARS_RE.sub("_", normalized_grouping_id).strip("._-")[:96]
+    if _ROLLOUT_ID_RE.fullmatch(grouping_id) and not _MAPPED_ROLLOUT_ID_RE.search(grouping_id):
+        return grouping_id
+    digest = hashlib.sha256(grouping_id.encode("utf-8")).hexdigest()[:16]
+    prefix = _UNSAFE_ROLLOUT_ID_CHARS_RE.sub("_", grouping_id).strip("._-")[:96]
     return f"{prefix}-{digest}" if prefix else digest
 
 

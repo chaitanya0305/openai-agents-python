@@ -1559,6 +1559,79 @@ async def test_sandbox_memory_maps_session_ids_that_are_not_file_safe(streamed: 
         await _cleanup_session(client, session, close=not closed)
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        # a file-safe ID with the form of the ID that the other maps to
+        pytest.param(
+            "user:42",
+            memory_manager_module.memory_rollout_id_for_grouping_id("user:42"),
+            id="mapped-form",
+        ),
+        # IDs that differ only in surrounding whitespace
+        pytest.param("user42", " user42 ", id="whitespace"),
+        # an ID with no file-safe character maps to a bare hash
+        pytest.param(
+            "@@@",
+            memory_manager_module.memory_rollout_id_for_grouping_id("@@@"),
+            id="bare-hash",
+        ),
+    ],
+)
+def test_memory_rollout_ids_of_distinct_grouping_ids_differ(first: str, second: str) -> None:
+    first_id = memory_manager_module.memory_rollout_id_for_grouping_id(first)
+    second_id = memory_manager_module.memory_rollout_id_for_grouping_id(second)
+    assert first_id != second_id
+    for rollout_id in (first_id, second_id):
+        assert memory_manager_module._ROLLOUT_ID_RE.fullmatch(rollout_id)
+
+
+def test_memory_rollout_id_keeps_file_safe_ids_unchanged() -> None:
+    for grouping_id in ["user_42", "chat-2026.11", "a" * 128, "release-0123456789abcdef0"]:
+        assert memory_manager_module.memory_rollout_id_for_grouping_id(grouping_id) == grouping_id
+
+
+@pytest.mark.asyncio
+async def test_sandbox_memory_keeps_a_session_named_like_a_mapped_id_separate() -> None:
+    client = FilesystemTestSandboxClient()
+    session = await client.create(manifest=Manifest())
+    phase_one_model = ScriptedModel(steps=[[_phase_one_message()], [_phase_one_message()]])
+    agent_model = ScriptedModel()
+    agent_model.extend(
+        [
+            [get_final_output_message("first done")],
+            [get_final_output_message("second done")],
+        ]
+    )
+    agent = SandboxAgent(
+        name="worker",
+        model=agent_model,
+        instructions="Worker.",
+        capabilities=[_memory_config(phase_one_model=phase_one_model)],
+    )
+    mapped = memory_manager_module.memory_rollout_id_for_grouping_id("user:42")
+
+    closed = False
+    try:
+        run_config = _run_config_for_session(session)
+        for session_id, prompt in [("user:42", "first"), (mapped, "second")]:
+            await Runner.run(
+                agent, prompt, session=SQLiteSession(session_id), run_config=run_config
+            )
+
+        root = Path(session.state.manifest.root)
+        rollouts = sorted(path.name for path in (root / "sessions").glob("*.jsonl"))
+        assert len(rollouts) == 2
+        assert f"{mapped}.jsonl" in rollouts
+
+        await session.aclose()
+        closed = True
+
+        assert len(phase_one_model.calls) == 2
+    finally:
+        await _cleanup_session(client, session, close=not closed)
+
+
 @pytest.mark.asyncio
 async def test_sandbox_memory_uses_conversation_id_when_sdk_session_is_absent() -> None:
     client = FilesystemTestSandboxClient()

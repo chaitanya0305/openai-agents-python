@@ -56,7 +56,7 @@ from agents.sandbox.memory.manager import (
     _rollout_file_name_for_rollout_id,
     get_or_create_memory_generation_manager,
 )
-from agents.sandbox.memory.phase_one import render_phase_one_prompt
+from agents.sandbox.memory.phase_one import is_valid_rollout_id, render_phase_one_prompt
 from agents.sandbox.memory.phase_two import run_phase_two
 from agents.sandbox.memory.prompts import (
     render_memory_consolidation_prompt,
@@ -1544,7 +1544,7 @@ async def test_sandbox_memory_maps_session_ids_that_are_not_file_safe(streamed: 
         rollouts = sorted(path.name for path in (root / "sessions").glob("*.jsonl"))
         assert len(rollouts) == 2
         unsafe_rollout_id = memory_manager_module.memory_rollout_id_for_grouping_id("user:42")
-        assert unsafe_rollout_id.startswith("user_42-")
+        assert unsafe_rollout_id.startswith("user_42~")
         assert rollouts == sorted([f"{unsafe_rollout_id}.jsonl", "user_42.jsonl"])
 
         await session.aclose()
@@ -1583,24 +1583,35 @@ def test_memory_rollout_ids_of_distinct_grouping_ids_differ(first: str, second: 
     second_id = memory_manager_module.memory_rollout_id_for_grouping_id(second)
     assert first_id != second_id
     for rollout_id in (first_id, second_id):
-        assert memory_manager_module._ROLLOUT_ID_RE.fullmatch(rollout_id)
+        assert is_valid_rollout_id(rollout_id)
 
 
 def test_memory_rollout_id_keeps_file_safe_ids_unchanged() -> None:
-    for grouping_id in ["user_42", "chat-2026.11", "a" * 128, "release-0123456789abcdef0"]:
+    # Earlier releases named rollout files after these IDs, including IDs with the form of a hash.
+    for grouping_id in [
+        "user_42",
+        "chat-2026.11",
+        "a" * 128,
+        "release-0123456789abcdef0",
+        "user_42-ea3fd43be1e57d62",
+        "ea3fd43be1e57d62",
+    ]:
         assert memory_manager_module.memory_rollout_id_for_grouping_id(grouping_id) == grouping_id
 
 
 @pytest.mark.asyncio
-async def test_sandbox_memory_keeps_a_session_named_like_a_mapped_id_separate() -> None:
+async def test_sandbox_memory_keeps_a_rollout_file_of_an_earlier_release_with_its_session() -> None:
+    # Earlier releases used a file-safe session ID unchanged as the rollout file name, and
+    # "ea3fd43be1e57d62" is the hash that the mapping of "user:42" contains.
+    earlier_session_id = "user_42-ea3fd43be1e57d62"
     client = FilesystemTestSandboxClient()
     session = await client.create(manifest=Manifest())
     phase_one_model = ScriptedModel(steps=[[_phase_one_message()], [_phase_one_message()]])
     agent_model = ScriptedModel()
     agent_model.extend(
         [
-            [get_final_output_message("first done")],
-            [get_final_output_message("second done")],
+            [get_final_output_message("earlier done")],
+            [get_final_output_message("later done")],
         ]
     )
     agent = SandboxAgent(
@@ -1609,20 +1620,24 @@ async def test_sandbox_memory_keeps_a_session_named_like_a_mapped_id_separate() 
         instructions="Worker.",
         capabilities=[_memory_config(phase_one_model=phase_one_model)],
     )
-    mapped = memory_manager_module.memory_rollout_id_for_grouping_id("user:42")
 
     closed = False
     try:
         run_config = _run_config_for_session(session)
-        for session_id, prompt in [("user:42", "first"), (mapped, "second")]:
+        for session_id, prompt in [
+            (earlier_session_id, "earlier session prompt"),
+            ("user:42", "later session prompt"),
+        ]:
             await Runner.run(
                 agent, prompt, session=SQLiteSession(session_id), run_config=run_config
             )
 
-        root = Path(session.state.manifest.root)
-        rollouts = sorted(path.name for path in (root / "sessions").glob("*.jsonl"))
+        sessions_dir = Path(session.state.manifest.root) / "sessions"
+        rollouts = sorted(path.name for path in sessions_dir.glob("*.jsonl"))
         assert len(rollouts) == 2
-        assert f"{mapped}.jsonl" in rollouts
+        earlier_rollout = (sessions_dir / f"{earlier_session_id}.jsonl").read_text()
+        assert "earlier session prompt" in earlier_rollout
+        assert "later session prompt" not in earlier_rollout
 
         await session.aclose()
         closed = True

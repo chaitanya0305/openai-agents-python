@@ -16,6 +16,11 @@ from .prompts import (
 
 _ROLLOUT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,79}$")
 _ROLLOUT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_MAPPED_ROLLOUT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}~[0-9a-f]{16}$")
+"""Matches rollout IDs mapped from session IDs that are not file-safe.
+
+The `~` keeps them apart from every file-safe ID.
+"""
 _PHASE_ONE_ROLLOUT_TOKEN_LIMIT = 150_000
 _PHASE_ONE_ROLLOUT_OMISSION_MARKER_TEMPLATE = (
     "\n\n"
@@ -35,9 +40,13 @@ def normalize_rollout_slug(value: str) -> str:
     return slug
 
 
+def is_valid_rollout_id(rollout_id: str) -> bool:
+    return bool(_ROLLOUT_ID_RE.fullmatch(rollout_id) or _MAPPED_ROLLOUT_ID_RE.fullmatch(rollout_id))
+
+
 def rollout_id_from_rollout_path(value: str) -> str:
     rollout_id = Path(Path(value).name.strip()).stem
-    if not rollout_id or not _ROLLOUT_ID_RE.fullmatch(rollout_id):
+    if not is_valid_rollout_id(rollout_id):
         raise ValueError(f"Invalid rollout id for memory: {value!r}")
     return rollout_id
 

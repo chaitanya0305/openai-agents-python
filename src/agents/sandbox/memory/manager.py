@@ -17,6 +17,7 @@ from ..capabilities.memory import Memory
 from ..config import MemoryGenerateConfig
 from ..session.base_sandbox_session import BaseSandboxSession
 from .phase_one import (
+    is_valid_rollout_id,
     normalize_rollout_slug,
     render_phase_one_prompt,
     rollout_id_from_rollout_path,
@@ -35,8 +36,6 @@ logger = logging.getLogger(__name__)
 
 _ROLLOUT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _UNSAFE_ROLLOUT_ID_CHARS_RE = re.compile(r"[^A-Za-z0-9._-]+")
-_MAPPED_ROLLOUT_ID_RE = re.compile(r"(?:^|-)[0-9a-f]{16}$")
-"""Matches every ID `memory_rollout_id_for_grouping_id` maps: a hash, alone or after a prefix."""
 _STOP = object()
 _MemoryLayoutKey = tuple[str, str]
 _MEMORY_GENERATION_MANAGERS: weakref.WeakKeyDictionary[
@@ -321,7 +320,7 @@ def _memory_layout_key(memory: Memory) -> _MemoryLayoutKey:
 
 def _validate_rollout_id(rollout_id: str) -> str:
     normalized_rollout_id = rollout_id.strip()
-    if not _ROLLOUT_ID_RE.fullmatch(normalized_rollout_id):
+    if not is_valid_rollout_id(normalized_rollout_id):
         raise ValueError(
             "Sandbox memory rollout ID must be a file-safe ID containing only "
             "letters, numbers, '.', '_', or '-'."
@@ -332,18 +331,20 @@ def _validate_rollout_id(rollout_id: str) -> str:
 def memory_rollout_id_for_grouping_id(grouping_id: str) -> str:
     """Return a file-safe memory rollout ID for a conversation, session, or group ID.
 
-    File-safe IDs are used unchanged, unless they end in a ``-`` and 16 lowercase hex digits
-    (or are 16 lowercase hex digits), the form of a mapped ID. Every other ID, such as
-    ``user:42`` or ``alice@example.com``, keeps a readable prefix and gets a suffix hashed
-    from the whole ID. An unchanged ID therefore never equals a mapped one, and two distinct
-    IDs share a rollout file only if their 64-bit hashes collide.
+    File-safe IDs are used unchanged, so a workspace written by an earlier release keeps
+    each rollout file with its session. Every other ID, such as ``user:42`` or
+    ``alice@example.com``, becomes a readable prefix, a ``~`` and a hash of the whole ID.
+    No file-safe ID contains ``~``, so a mapped ID never names the rollout file of an
+    unchanged one, and two mapped IDs share a rollout file only if their 64-bit hashes
+    collide.
     """
 
-    if _ROLLOUT_ID_RE.fullmatch(grouping_id) and not _MAPPED_ROLLOUT_ID_RE.search(grouping_id):
+    if _ROLLOUT_ID_RE.fullmatch(grouping_id):
         return grouping_id
     digest = hashlib.sha256(grouping_id.encode("utf-8")).hexdigest()[:16]
     prefix = _UNSAFE_ROLLOUT_ID_CHARS_RE.sub("_", grouping_id).strip("._-")[:96]
-    return f"{prefix}-{digest}" if prefix else digest
+    # A shell expands a leading `~`, so an ID with no file-safe character gets a fixed prefix.
+    return f"{prefix or 'session'}~{digest}"
 
 
 def _rollout_file_name_for_rollout_id(rollout_id: str) -> str:

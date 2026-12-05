@@ -133,6 +133,8 @@ If you want multiple `Runner.run(...)` calls to become one memory conversation, 
 3. `RunConfig.group_id`, when neither of the above is present
 4. A generated per-run ID, when no stable identifier is present
 
+The memory conversation ID names a rollout file in the workspace. IDs made only of letters, digits, `.`, `_` and `-` are used as the file name unchanged; other IDs are mapped to a readable prefix plus a hash of the full ID. On a case-insensitive filesystem, such as default macOS APFS, two unchanged IDs that differ only by letter case (`user-Alice` and `user-alice`) name the same file and share one memory conversation, so keep such IDs distinct by more than case.
+
 ## Use different layouts to isolate memory for different agents
 
 Memory isolation is based on `MemoryLayoutConfig`, not on agent name. Agents with the same layout and the same memory conversation ID share one memory conversation and one consolidated memory. Agents with different layouts keep separate rollout files, raw memories, `MEMORY.md`, and `memory_summary.md`, even when they share the same sandbox workspace.
